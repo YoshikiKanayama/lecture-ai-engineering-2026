@@ -79,7 +79,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：実装
+- どこまで進んだか：発展1
 - やったこと：演習の STEP 5 まで終え、ログ・Terraform の定義・`terraform state list`・Bedrock の単価から、動作・公開範囲・構成・月額試算を記録した
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - **動作**：2026-12-05 21:04（日本時間）に「Terraform とは？」と質問した
@@ -162,12 +162,36 @@
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
+- 接続先と、使ったモデル：Gemini API（`generativelanguage.googleapis.com`）の `gemini-3.5-flash-lite`。第1回から使っている API キーと無料枠をそのまま使えるため
 - API の仕様（認証・リクエストとレスポンスの形）：
+  - 呼び出し先：`POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`
+  - 認証：ヘッダー `x-goog-api-key`（Bedrock は Lambda の実行ロール＝ IAM だった）
+  - リクエスト：`contents` の配列。役割は `user` と `model`（Bedrock の `assistant` にあたる）、本文は `parts: [{"text": ...}]`。生成の設定は `generationConfig`（`maxOutputTokens`・`temperature`・`topP`）
+  - レスポンス：回答は `candidates[0].content.parts[].text`、終わった理由は `candidates[0].finishReason`、トークン数は `usageMetadata`
+  - Lambda には `index.py` だけをアップロードしているので、`google-genai` は使わず、標準ライブラリの `urllib.request` で呼んだ。画面とやりとりする履歴は `assistant` のままにして、Gemini に送るときだけ `model` に変えた
 - API キーの渡し方：
+  - `aws secretsmanager create-secret --name simplechat/gemini-api-key --secret-string "$GEMINI_API_KEY"` で、Terraform を通さずに保存した（Terraform の変数で渡すと、`sensitive = true` でも state に平文で残るため）
+  - `lambda.tf` では、`data "aws_secretsmanager_secret"` で ARN だけを読み、このシークレット 1 つにだけ `secretsmanager:GetSecretValue` を許可するポリシー（`aws_iam_role_policy.chat_lambda_gemini_secret`）を足して、環境変数 `GEMINI_API_KEY_SECRET_ARN` に ARN を渡した
+  - `index.py` では、最初の 1 回だけ Secrets Manager からキーを読み、グローバル変数に入れておく
+  - plan：`Plan: 1 to add, 1 to change, 0 to destroy.`（ポリシーの追加と、`aws_lambda_function.chat` の `source_code_hash`・`GEMINI_API_KEY_SECRET_ARN`・`MODEL_ID` の更新）。apply：`Apply complete! Resources: 1 added, 1 changed, 0 destroyed.`
 - 観測した失敗と、その原因・修正の根拠：
+  - **① 回答が文の途中で切れる（`parts` の分割）**：Codespaces から curl で「桃太郎の話を3行で教えて」を送り、`parts[0].text` だけを見ると「…犬・猿・キジを仲間にして」で終わっていた。出力は 78 トークンあり、1 文にしては多い。`parts` を全部表示すると、回答は 2 つの `parts` に分かれていて、2 つ目には `thoughtSignature` が付いていた（`finishReason` は `STOP`）。問題文の表どおり `parts[0]` だけを読むと、正常に終わった回答でも途中で切れる。`index.py` では、すべての `parts` の `text` をつなげて回答にした
+  - **② 出力の上限で切れる（`MAX_TOKENS`）**：Lambda から「Terraform とは？」を送ると、回答が「具体的なコードのイメージ（例：AWSの」で切れた。ログの `finishReason` は `MAX_TOKENS`、`candidatesTokenCount` は 508 で、`maxOutputTokens: 512` に達していた。Nova Lite は同じ設定・同じ質問で 442 トークンで終わったが、Gemini は見出しやコード例まで書こうとして長くなった。接続先を変えると、同じ上限でも回答の長さが変わる。直すなら `maxOutputTokens` を上げるか、短く答えるよう指示する。今回は記録だけにした
+  - 回答が空のとき（安全性のブロックなど）は、`finishReason` をログに出して 500 を返すようにした。HTTP のエラー（429 など）は、ステータスコードと本文の先頭だけをログに出す（キーはログに出さない）
 - 動作の結果（Lambda のログなど）：
+
+```text
+2026-12-05T12:28:06.854000+00:00 2026/12/05/[$LATEST]7aae77bb1d24487ba30dd32a91f923c2 Using model: gemini-3.5-flash-lite
+2026-12-05T12:28:12.944000+00:00 2026/12/05/[$LATEST]7aae77bb1d24487ba30dd32a91f923c2 Gemini response: {"candidates": [{"content": {"parts": [{"text": "**Terraform（テラフォーム）**とは、HashiCorp社が開発した、…（回答の本文は省略）…### 具体的なコードのイメージ（例：AWSの", "thoughtSignature": "…（省略）…"}], "role": "model"}, "finishReason": "MAX_TOKENS", "index": 0}], "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 508, "totalTokenCount": 512, "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 4}], "serviceTier": "standard"}, "modelVersion": "gemini-3.5-flash-lite", "responseId": "VwMUa7myJtWEytMPoaj1gQs"}
+2026-12-05T12:28:12.955000+00:00 2026/12/05/[$LATEST]7aae77bb1d24487ba30dd32a91f923c2 REPORT RequestId: 37d201c0-b409-49d2-a721-f86c58a5a8bb Duration: 7779.38 ms     Billed Duration: 8092 ms        Memory Size: 128 MB     Max Memory Used: 92 MB  Init Duration: 311.99 ms
+```
+
+  - 画面に回答が返った。`Using model:` から `Gemini response:` まで約 6.1 秒（初回なので Secrets Manager からキーを読む分を含む）。Nova Lite の約 2.9 秒より遅かった
 - 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+  - `git restore simplechat/lambda/index.py simplechat/terraform/lambda.tf` でコードを戻し、`terraform.tfvars` の `model_id` を手で `us.amazon.nova-lite-v1:0` に書き戻した
+  - apply：`Apply complete! Resources: 0 added, 1 changed, 1 destroyed.`（destroy は発展1 で足したポリシー `gemini-secret-read` だけ）
+  - 戻したあとの質問のログ：`2026-12-05T12:32:45.076000+00:00 … Using model: us.amazon.nova-lite-v1:0`
+  - Secrets Manager のシークレット `simplechat/gemini-api-key` は Terraform の管理外なので、残っている。片付けのときに削除する
 
 ### 発展2 の記録
 
