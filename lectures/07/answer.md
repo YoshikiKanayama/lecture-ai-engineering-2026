@@ -79,7 +79,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎
+- どこまで進んだか：実装
 - やったこと：演習の STEP 5 まで終え、ログ・Terraform の定義・`terraform state list`・Bedrock の単価から、動作・公開範囲・構成・月額試算を記録した
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - **動作**：2026-12-05 21:04（日本時間）に「Terraform とは？」と質問した
@@ -123,10 +123,40 @@
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：
+- 変更したところと理由：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` から `us.amazon.nova-micro-v1:0` に変えた。より安く速いモデルにすると、回答の質がどのくらい変わるかを確かめたかった
 - plan の差分（最後の行と、変わるリソース）：
-- 変更の前後の結果（同じ質問での違い）：
+  - 変えるときの plan は、apply 前に `Plan: 0 to add, 1 to change, 0 to destroy.` で、`aws_lambda_function.chat` の環境変数 `MODEL_ID` が lite → micro に変わるだけなのを確かめた（`day7.tfplan` は戻すときの plan で上書きしたので、下には戻すときの plan を貼る）
+  - IAM のポリシーや Lambda のコードは変わらず、関数を作り直す（replace）こともなかった
+- 変更の前後の結果（同じ質問での違い）：同じ「Terraform とは？」を送った
+
+  | | Nova Lite（前） | Nova Micro（後） |
+  |---|---|---|
+  | 回答の内容 | IaC のツールとして、特徴を 7 つ挙げて説明した | 同じく IaC のツールとして説明したが、「ハルトファイル」「ハシコアファイル（.tfファイル）」「ハードコードによる構成定義」など、存在しない言葉や不正確な言い方が混じった |
+  | トークン（入力 / 出力） | 3 / 442 | 2 / 512 |
+  | Bedrock の応答待ち（ログの時刻の差） | 約 2.9 秒 | 約 2.4 秒 |
+  | Lambda の Duration | 4,740 ms（コールドスタート。Init 364 ms は別） | 2,407 ms |
+  | 1 回あたりの推論の料金 | 約 $0.000106 | 約 $0.000072 |
+  | 月 20,000 回の推論の料金 | 約 $2.13 | 約 $1.44 |
+
+  - Nova Micro の単価：入力 $0.000035 / 1K トークン、出力 $0.00014 / 1K トークン（AWS Price List API で確認）
+  - 出力は 70 トークン増えたが、単価が安いので、料金は約 3 分の 2 になった
+  - 回答はもっともらしく見えるが、用語がでたらめな箇所があった。料金と速さだけを見て切り替えると、質が下がったことに気づけない。1 問だけの比較なので、切り替えるなら決まった質問のセットで評価してから判断したい（第4回の評価の考え方）
 - 戻し方と、戻した結果：
+  - `terraform.tfvars` は Git に入っていないので、`git restore` では戻せない。`model_id` を手で `us.amazon.nova-lite-v1:0` に書き戻して、plan を作った
+  - 戻すときの plan（`terraform show ... | sed` の結果から抜き出し）：
+
+    ```text
+      # aws_lambda_function.chat will be updated in-place
+      ~ resource "aws_lambda_function" "chat" {
+          ~ environment {
+              ~ variables = {
+                  ~ "MODEL_ID"                = "us.amazon.nova-micro-v1:0" -> "us.amazon.nova-lite-v1:0"
+    Plan: 0 to add, 1 to change, 0 to destroy.
+      ~ model_id                   = "us.amazon.nova-micro-v1:0" -> "us.amazon.nova-lite-v1:0"
+    ```
+
+  - 戻した結果：`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`。`terraform output model_id` も `us.amazon.nova-lite-v1:0` に戻り、戻したあとに送った質問のログは `Using model: us.amazon.nova-lite-v1:0` だった（12:19 の質問は micro、12:23 の質問は lite で、ログの実行環境の ID も変わっていた）
+  - 変えるのも戻すのも、tfvars の 1 行を書き換えて plan → apply するだけで、それぞれ 1 分かからなかった
 
 ### 発展1 の記録
 
