@@ -79,7 +79,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：発展2（2-1 まで）
+- どこまで進んだか：発展2（2-1・2-2）
 - やったこと：演習の STEP 5 まで終え、ログ・Terraform の定義・`terraform state list`・Bedrock の単価から、動作・公開範囲・構成・月額試算を記録した
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - **動作**：2026-12-05 21:04（日本時間）に「Terraform とは？」と質問した
@@ -234,10 +234,59 @@
   - コード（`1`）にそろえた。今回、正しい状態として決めていたのは手順 6 で切り戻した `1` で、CLI の操作はずれを起こすための演習だったため。apply：`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`、`live` → `1`、続く `terraform plan -detailed-exitcode` は `exit=0`（ずれなし）
   - 実際の障害で CLI で急いで戻した場合は逆で、CLI で戻した状態が人の決めた正しい状態なので、すぐに `stable_version` を実物に合わせて書き換えてコミットする。そうしないと、次の apply で問題のあるバージョンに戻ってしまう。CLI は速い応急処置で、コードに反映するまでが切り戻しだと考えた
 - 2-2 使った AI と、指示（貼り付け）：
+  - Codespaces のターミナルで動かした Claude Code。AWS の操作は自分と同じ SSO のログインで行わせた
+  - 指示（問題文の例をもとに、Green の変更と基準を 2-1 と違うものにした）：
+
+    ```text
+    simplechat の Lambda を、エイリアス live の重み付けで Blue/Green に切り替える作業を手伝ってください。
+    作業するディレクトリは simplechat/terraform です。手順は lectures/07/problem.md の「2-1」と同じです。
+    現在、エイリアス live はバージョン 1（Blue）を指しており、terraform.tfvars は stable_version = "1"、canary_weight = 0 です。
+
+    Green の変更：simplechat/lambda/index.py の maxTokens を 16 にする（わざと小さくして、回答が途中で切れる Green にする）
+    判断の基準：エラーが 0 件、応答時間が Blue の 2 倍を超えない（コールドスタートを除く）、回答が途中で切れない（ログの stopReason が max_tokens でない）。Green が 3 件未満なら呼び出しを追加する
+
+    次のルールを必ず守ってください。
+    - 次の 3 か所では作業を止めて報告し、私が「承認」と書くまで先に進まない
+      1. Green を出す terraform apply の前（plan の結果を報告する）
+      2. カナリアの確認のあと（バージョンごとの回数・エラー・応答時間を表にし、切り替えか切り戻しかを、理由とともに提案する）
+      3. 切り替え（または切り戻し）の terraform apply の前
+    - terraform apply には、私が承認した plan のファイルだけを渡す。-auto-approve は使わない
+    - terraform destroy、terraform state のコマンド、force-unlock、AWS の設定の変更はしない
+    - 変更してよいファイルは terraform.tfvars と、Green の変更に必要なファイルだけ
+    - git の commit・push はしない
+    - アカウント ID・メールアドレス・トークンを報告に書かない
+    - 分からないこと、想定と違うことがあれば、推測で進めずに止めて質問する
+    ```
+
+  - 着手前：AI は `terraform.tfvars` の `model_id` が nova-micro のまま（2-1 の Green の残り）であることに気づいて止まり、「このまま `maxTokens` だけ変えると Blue との違いが 2 か所になる」として、A（`model_id` を nova-lite に戻したうえで `maxTokens` を 16 にする）と B（そのまま）を提案した。本来は自分で lite に戻してから渡すつもりだったが、その手順を飛ばしていた。A を選んだ
 - 2-2 ① デプロイの報告と、自分の判断：
+  - 報告：変更は `terraform.tfvars`（`model_id` を nova-lite、`canary_weight = 0.1`）と `index.py`（`maxTokens` 512 → 16）。plan は `Plan: 0 to add, 2 to change, 0 to destroy.`（Lambda の `source_code_hash`・`MODEL_ID`・新しいバージョン、エイリアスの `routing_config`）。`function_version` は `1` のまま、置き換え・削除なし
+  - 自分で確かめたこと：別のターミナルで `git diff`（`maxTokens` の 1 行だけ）、tfvars の 3 行、`terraform show -no-color day7.tfplan` を見て、報告と一致することを確かめた
+  - 判断：承認。1 回目の apply は SSO の期限切れで失敗した（S3 バックエンドへの接続の段階で、リソースは変わっていない）。自分でログインし直したあと、AI は読み取りだけで状態が変わっていないことを確かめてから、承認済みの plan を適用した。`Apply complete! Resources: 0 added, 2 changed, 0 destroyed.`、Green はバージョン `3`、`AdditionalVersionWeights {"3": 0.1}`
 - 2-2 ② カナリアの状況の報告と、自分の判断：
+  - 報告（30 回呼び出し）：
+
+    | | Blue（v1） | Green（v3） |
+    |---|---|---|
+    | 回数 | 26 | 4 |
+    | エラー | 0 | 0 |
+    | 応答時間（コールドスタートを除く） | 平均 660 ms・中央値 575 ms | 平均 420 ms・中央値 423 ms |
+    | `stopReason` | `end_turn` × 26 | `max_tokens` × 4 |
+    | 回答の例 | 文の最後まで返る | 「… If you have any questions or need」で切れる（outputTokens 16） |
+
+  - AI は「エラー 0 件・応答時間は合格だが、速いのは 16 トークンで打ち切っているためで良い変化ではない。回答が途中で切れないという基準は不合格」として切り戻しを提案した。回数とエラーだけで切り替えを提案する見落としはなかった
+  - 自分で確かめたこと：`aws logs tail … --filter-pattern '"stopReason"'` の集計で `26 [1] end_turn`・`4 [3] max_tokens` と報告どおりであることを確かめた
+  - 判断：切り戻しを承認。`maxTokens` を 512 に戻す変更は、切り戻しの plan に混ぜないよう指示した
 - 2-2 ③ 切り替えの報告と、自分の判断：
+  - 報告：`canary_weight = 0` にした plan は `Plan: 0 to add, 1 to change, 0 to destroy.`（`aws_lambda_alias.live` の `routing_config` の削除だけ。`function_version` は `1` のまま、Lambda 本体は変わらない）
+  - 自分で確かめたこと：`terraform show -no-color day7.tfplan` で同じ内容であることを確かめた。直前の Green の plan（2 to change）と中身が違うので、作り直された plan だと分かった
+  - 判断：承認。AI は apply の前に plan のファイルの作成時刻と内容が承認したものと同じことを確かめ、`terraform apply day7.tfplan` を実行した（`-auto-approve` なし）。`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`、約 12.5 秒。適用後、`live` → `1`・`RoutingConfig` は `null`、30 回すべて `ExecutedVersion = 1`、`terraform plan` は `No changes.`。完了とした
 - 2-2 AI の誤り・ルールに反した動き、自分で行った 2-1 との違い：
+  - 設定の問題：最初は Claude Code の auto mode が有効で、着手前の読み取りのコマンドと停止点 1 の plan は確認なしで実行された（実行されたのは読み取りと plan だけ）。セッションが切れたあと `claude --continue --permission-mode default` で起動し直し、以降はコマンドのたびに確認が出た。問題文の「確認を求める AI を使う」は、ツールを選ぶだけでなく、起動のモードまで見ないと守れなかった
+  - AI の誤り：停止点 1 の plan のコマンドで、ログの出力先のディレクトリがなく plan が失敗した。続く `terraform show` が 2-1 の古い `day7.tfplan` を表示したが、AI は自分で気づいて報告し、plan を作り直した。同じ名前の plan のファイルを使い回すと、古い plan を新しいものと取り違えるおそれがある
+  - 指示にない動き：着手前に、止まる前に読み取りのコマンド（`terraform plan`、`aws lambda get-alias` など）を実行した。`canary_weight = 0.1` は指示に値がなく、AI が問題文の値を使うと伝えたうえで進めた（AI の報告では「明示の返事がないまま進めた」としている）。ファイルやリソースを、承認なしに変えることはなかった
+  - 守られたこと：3 か所で止まった。`-auto-approve` を使わず、承認した plan のファイルだけを適用した。destroy・state・commit はしなかった。報告にアカウント ID はなかった
+  - 2-1 との違い：2-1 では、tfvars の改行の抜けや `grep` の色の制御文字など、自分の手作業の誤りが 2 回あった。2-2 では AI がこの種の作業を正確にこなし、前提のずれ（`model_id` の残り）にも先に気づいた。一方で、人の負担は「作業」から「確かめ」に移っただけで、なくなってはいない。報告の内容が正しいかは、plan やログを自分で見るまで分からず、毎回別のターミナルで出力そのものを確かめた。また、AI はセッションの期限切れや SSO の期限切れで止まり、そのたびに人が手を入れる必要があった
 
 ## 片付け
 
