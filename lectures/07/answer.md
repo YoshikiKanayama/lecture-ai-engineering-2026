@@ -79,7 +79,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：発展1
+- どこまで進んだか：発展2（2-1 まで）
 - やったこと：演習の STEP 5 まで終え、ログ・Terraform の定義・`terraform state list`・Bedrock の単価から、動作・公開範囲・構成・月額試算を記録した
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - **動作**：2026-12-05 21:04（日本時間）に「Terraform とは？」と質問した
@@ -198,12 +198,41 @@
 <!-- 発展2 まで進んだら書きます。plan やログは、必要な部分を貼り付けてかまいません（アカウント ID・メールアドレスは伏せます。plan は STEP 3 の手順 5 のコマンドの結果から貼ります）。 -->
 
 - 2-1 判断の基準（Green を出す前に決めたもの）：
-- 2-1 Green の変更：
+  - エラー：Green のエラー（`Error` の行・500）が 0 件
+  - 応答時間：Green の `Duration` が Blue の 2 倍を超えない（`Init Duration` のあるコールドスタートの行は除く）
+  - 回答の中身：質問に沿っていて、存在しない用語を作っていない（実装で Micro が「ハルトファイル」などを出したため）
+  - 件数：Green が 3 件未満なら、30 回の呼び出しをもう一度行う
+- 2-1 Green の変更：`terraform.tfvars` の `model_id` を `us.amazon.nova-micro-v1:0` に変える（1 か所だけ）
 - 2-1 各段階の plan の最後の行（エイリアス化・カナリア・切り替え・切り戻し）：
+  - エイリアス化：`Plan: 3 to add, 3 to change, 2 to destroy.`（エイリアス `live` の作成、API Gateway のデプロイと Lambda の呼び出し許可の置き換え、`chat_post` の `uri`・ステージ・Lambda の `publish` の変更）。適用後、`chat_lambda_latest_version` は `"1"`、`get-alias` で `live` → `1`、`RoutingConfig` は `null`。画面から質問して回答が返ることを確かめた
+  - カナリア：最初は `terraform.tfvars` の末尾に改行がなく、追記した `stable_version = "1"` が直前のコメント行（`# model_id = "gemini..."`）につながってコメント扱いになった。`stable_version` が `null` のまま `canary_weight = 0.1` になり、`lambda_alias.tf` の precondition で plan が止まった（エラーの plan は適用していない）。行を直したあとの plan：`Plan: 0 to add, 2 to change, 0 to destroy.`（Lambda の `MODEL_ID` lite→micro と新しいバージョン、エイリアスの `routing_config`）。apply：`Apply complete! Resources: 0 added, 2 changed, 0 destroyed.`。新しいバージョンは `"2"`、`get-alias` は `live` → `1`、`AdditionalVersionWeights` `{"2": 0.1}`
+  - 切り替え：`stable_version = "2"`・`canary_weight = 0` にした plan：`Plan: 0 to add, 1 to change, 0 to destroy.`（`aws_lambda_alias.live` の `function_version = "1" -> "2"`、`routing_config` の削除）。apply：`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`。`get-alias` は `live` → `2`・`RoutingConfig` は `null`、30 回の呼び出しはすべて `2`（`30 2`）
+  - 切り戻し：`stable_version = "1"` に戻した plan：`Plan: 0 to add, 1 to change, 0 to destroy.`。apply：`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`。`get-alias` は `live` → `1`
 - 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：
+  - `live` を 30 回呼んだ `ExecutedVersion`：`26 1`・`4 2`（Green 13%）
+  - ログ（`Using model:` の行）：`[1]` は `us.amazon.nova-lite-v1:0`、`[2]` は `us.amazon.nova-micro-v1:0`。どちらもエラーの行は 0 件
+
+    | | Blue（1・lite） | Green（2・micro） |
+    |---|---|---|
+    | 呼び出し回数（ExecutedVersion） | 26 | 4 |
+    | エラー | 0 | 0 |
+    | コールドスタート（Init あり）の Duration | 2,793 ms（Init 358 ms） | 2,754 ms（Init 352 ms） |
+    | それ以外の Duration（ログに出た件数） | 22 件・平均 659 ms・中央値 580 ms（469〜1,169 ms） | 3 件・平均 493 ms・中央値 410 ms（367〜701 ms） |
+    | `Hello` への回答 | 「How can I assist you today? … science, technology …」と話題の例を並べる長めの回答 | 「How can I assist you today? Whether you have a question … I'm here to help.」と短い回答 |
+
+  - ログに出た `REPORT` は 27 件で、呼び出しの 30 件より 3 件少ない（`aws logs tail` を呼び出しの直後に実行したため、最後の数件がまだ届いていなかったと考えている）。Blue の件数が減るだけで、判断は変わらない
 - 2-1 切り替えたか、切り戻したか、その理由：
+  - 切り替えた。Green は 4 件（3 件以上）で、エラーは 0 件、コールドスタートを除いた応答時間の中央値は 410 ms で Blue（580 ms）の 2 倍を超えず、回答は質問に沿っていたため、決めておいた基準をすべて満たした
+  - ただし確かめた質問は `Hello` だけで、実装で Micro が存在しない用語を作ったような専門的な質問は試していない。基準を満たしても、試した入力の範囲でしか言えない
+  - そのあと、手順 6 のとおり切り戻した（Green に問題が見つかったからではなく、切り戻しの練習として）
 - 2-1 切り戻しにかかった時間：
+  - plan から apply の完了まで 29.2 秒（`time` の `real 0m29.161s`）。古いバージョン 1 が残っているので、作り直さずにエイリアスの向き先を変えるだけで戻せた
+  - 1 回目は `terraform plan | grep -E '^Plan:'` の結果で apply に進む形にしたが、plan の出力に色の制御文字が付いていて `^Plan:` に一致せず、`grep` が失敗して apply が実行されなかった（16.8 秒は plan だけの時間）。`-no-color` を付けてやり直した。急いで戻す手順ほど、事前に一度通しておく必要がある
 - 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：
+  - `aws lambda update-alias --function-name simplechat-chat --name live --function-version 2` は 1.7 秒で終わった（Terraform の切り戻しは 29.2 秒）
+  - 直後の plan：`~ function_version = "2" -> "1"`、`Plan: 0 to add, 1 to change, 0 to destroy.`。コードは `1` を指すべきと考えているので、このままだと次に誰かが別の目的で apply したとき、CLI で変えた向き先が黙って `1` に戻される
+  - コード（`1`）にそろえた。今回、正しい状態として決めていたのは手順 6 で切り戻した `1` で、CLI の操作はずれを起こすための演習だったため。apply：`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`、`live` → `1`、続く `terraform plan -detailed-exitcode` は `exit=0`（ずれなし）
+  - 実際の障害で CLI で急いで戻した場合は逆で、CLI で戻した状態が人の決めた正しい状態なので、すぐに `stable_version` を実物に合わせて書き換えてコミットする。そうしないと、次の apply で問題のあるバージョンに戻ってしまう。CLI は速い応急処置で、コードに反映するまでが切り戻しだと考えた
 - 2-2 使った AI と、指示（貼り付け）：
 - 2-2 ① デプロイの報告と、自分の判断：
 - 2-2 ② カナリアの状況の報告と、自分の判断：
